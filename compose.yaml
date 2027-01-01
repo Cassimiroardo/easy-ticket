@@ -9,6 +9,57 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # -h evita um falso "pronto" enquanto o banco ainda está sendo criado.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "easy_ticket", "-d", "easy_ticket"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:8
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Cria as tabelas e termina. A API só inicia se isso der certo.
+  migrate:
+    image: easy-ticket-api
+    build: ./api
+    command: ["npx", "typeorm", "migration:run", "-d", "dist/database/data-source.js"]
+    environment: &api-environment
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    image: easy-ticket-api
+    build: ./api
+    environment:
+      <<: *api-environment
+      REDIS_HOST: redis
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?defina no .env}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
 volumes:
   postgres_data:
